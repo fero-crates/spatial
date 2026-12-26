@@ -1,6 +1,6 @@
 //! Benchmarks for `spatial`.
 
-use spatial::SpatialHash;
+use spatial::{Aabb, QuadTree, SpatialHash};
 
 #[bench]
 fn bench_spatial_hash_2000_entities() {
@@ -14,6 +14,25 @@ fn bench_spatial_hash_2000_entities() {
     for k in 0..50 {
         let qx = (k * 5) as f32;
         grid.query_circle(qx, 128.0, 12.0, |_, _| hits += 1);
+    }
+    assert!(hits > 0);
+}
+
+#[bench]
+fn bench_quadtree_broadphase() {
+    let mut qt = QuadTree::new(Aabb::new(0.0, 0.0, 256.0, 256.0));
+    for i in 0..1000u32 {
+        let x = ((i * 41) % 248) as f32 + 4.0;
+        let y = ((i * 67) % 248) as f32 + 4.0;
+        qt.insert(i, Aabb::from_center(x, y, 2.0, 2.0));
+    }
+    let mut out = Vec::new();
+    let mut hits = 0usize;
+    for k in 0..40 {
+        out.clear();
+        let x = (k * 6) as f32;
+        qt.query(&Aabb::new(x, 100.0, x + 20.0, 120.0), &mut out);
+        hits += out.len();
     }
     assert!(hits > 0);
 }

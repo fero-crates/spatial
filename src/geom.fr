@@ -1,0 +1,217 @@
+//! 2D geometric primitives, angle helpers, and intersection queries.
+
+use std::f32::consts::{PI, TAU};
+
+use crate::Aabb;
+
+/// A 2D circle defined by center `(cx, cy)` and non-negative `radius`.
+///
+/// # Examples
+///
+/// ```fero
+/// use spatial::geom::Circle;
+///
+/// let target = Circle::new(10.0, 0.0, 2.0);
+/// assert!(target.contains(11.0, 0.0));
+/// assert_eq!(target.intersect_ray(0.0, 0.0, 1.0, 0.0), Some(8.0));
+/// assert!(target.intersect_segment(0.0, 0.0, 9.0, 0.0));
+/// ```
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Circle {
+    /// Center X coordinate.
+    pub cx: f32,
+    /// Center Y coordinate.
+    pub cy: f32,
+    /// Circle radius (non-negative when constructed via [`Circle::new`]).
+    pub radius: f32,
+}
+
+impl Circle {
+    /// Creates a circle centered at `(cx, cy)` with `radius` clamped to at least `0.0`
+    /// (`NaN` becomes `0.0`).
+    pub fn new(cx: f32, cy: f32, radius: f32) -> Circle {
+        let radius = if radius.is_finite() {
+            radius.max(0.0)
+        } else {
+            0.0
+        };
+        Circle { cx, cy, radius }
+    }
+
+    /// Returns the tightest [`Aabb`] enclosing this circle.
+    pub fn aabb(&self) -> Aabb {
+        let r = if self.radius.is_finite() {
+            self.radius.max(0.0)
+        } else {
+            0.0
+        };
+        Aabb::from_center(self.cx, self.cy, r, r)
+    }
+
+    /// Returns `true` if `(x, y)` lies inside or on the boundary of this circle.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        if !self.radius.is_finite() || self.radius < 0.0 || !x.is_finite() || !y.is_finite() {
+            return false;
+        }
+        let dx = x - self.cx;
+        let dy = y - self.cy;
+        dx * dx + dy * dy <= self.radius * self.radius
+    }
+
+    /// Intersects a ray starting at `(ox, oy)` in direction `(dx, dy)` with this circle.
+    ///
+    /// Returns the nearest non-negative ray parameter `t` where the hit point is
+    /// `(ox + t * dx, oy + t * dy)` (equal to Euclidean distance when `(dx, dy)` is unit length).
+    pub fn intersect_ray(&self, ox: f32, oy: f32, dx: f32, dy: f32) -> Option<f32> {
+        ray_circle(ox, oy, dx, dy, self.cx, self.cy, self.radius)
+    }
+
+    /// Returns `true` if the line segment `(ax, ay)-(bx, by)` intersects this circle.
+    pub fn intersect_segment(&self, ax: f32, ay: f32, bx: f32, by: f32) -> bool {
+        segment_circle(ax, ay, bx, by, self.cx, self.cy, self.radius)
+    }
+}
+
+/// Shortest signed angular difference from `a` to `b` in radians, wrapped to `[-PI, PI]`.
+///
+/// Returns `0.0` if either input is non-finite.
+///
+/// # Examples
+///
+/// ```fero
+/// use std::f32::consts::PI;
+///
+/// use spatial::geom::angle_diff;
+///
+/// let d = angle_diff(PI - 0.1, -PI + 0.1);
+/// assert!((d - 0.2).abs() < 1e-5);
+/// ```
+pub fn angle_diff(a: f32, b: f32) -> f32 {
+    if !a.is_finite() || !b.is_finite() {
+        return 0.0;
+    }
+    let mut d = (b - a) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+/// Intersects a ray starting at `(ox, oy)` in direction `(dx, dy)` with a circle `(cx, cy, r)`.
+///
+/// Returns the nearest non-negative ray parameter `t` such that the intersection point is
+/// `(ox + t * dx, oy + t * dy)`. When `(dx, dy)` is unit length, `t` equals the Euclidean
+/// distance to the hit point. Returns `None` if `r < 0.0`, `(dx, dy)` is near-zero, any
+/// input is non-finite, or the ray misses.
+///
+/// # Examples
+///
+/// ```fero
+/// use spatial::geom::ray_circle;
+///
+/// assert_eq!(ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 2.0), Some(8.0));
+/// assert_eq!(ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 0.0, -2.0), None);
+/// ```
+pub fn ray_circle(ox: f32, oy: f32, dx: f32, dy: f32, cx: f32, cy: f32, r: f32) -> Option<f32> {
+    if !ox.is_finite()
+        || !oy.is_finite()
+        || !dx.is_finite()
+        || !dy.is_finite()
+        || !cx.is_finite()
+        || !cy.is_finite()
+        || !r.is_finite()
+        || r < 0.0
+    {
+        return None;
+    }
+    let fx = ox - cx;
+    let fy = oy - cy;
+    let a = dx * dx + dy * dy;
+    if a < 1e-8 {
+        return None;
+    }
+    let b = 2.0 * (fx * dx + fy * dy);
+    let c = fx * fx + fy * fy - r * r;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let t1 = (-b - sq) / (2.0 * a);
+    if t1 >= 0.0 {
+        return Some(t1);
+    }
+    let t2 = (-b + sq) / (2.0 * a);
+    if t2 >= 0.0 { Some(t2) } else { None }
+}
+
+/// Returns `true` if segment `(ax, ay)-(bx, by)` intersects circle `(cx, cy, r)`.
+///
+/// Returns `false` if `r < 0.0` or any input is non-finite.
+///
+/// # Examples
+///
+/// ```fero
+/// use spatial::geom::segment_circle;
+///
+/// assert!(segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 1.0, 1.5));
+/// assert!(!segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 3.0, 1.5));
+/// ```
+pub fn segment_circle(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, r: f32) -> bool {
+    if !ax.is_finite()
+        || !ay.is_finite()
+        || !bx.is_finite()
+        || !by.is_finite()
+        || !cx.is_finite()
+        || !cy.is_finite()
+        || !r.is_finite()
+        || r < 0.0
+    {
+        return false;
+    }
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 < 1e-8 {
+        0.0
+    } else {
+        (((cx - ax) * vx + (cy - ay) * vy) / len2).clamp(0.0, 1.0)
+    };
+    let px = ax + vx * t - cx;
+    let py = ay + vy * t - cy;
+    px * px + py * py <= r * r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ray_and_segment_reject_negative_radius_and_degenerate_dir() {
+        assert_eq!(ray_circle(0.0, 0.0, 1.0, 0.0, 5.0, 0.0, -2.0), None);
+        assert_eq!(ray_circle(0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 2.0), None);
+        assert_eq!(ray_circle(0.0, 0.0, 1.0, 0.0, 5.0, 0.0, f32::NAN), None);
+        assert!(!segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 0.0, -1.0));
+        assert!(segment_circle(5.0, 0.0, 5.0, 0.0, 5.0, 0.0, 0.5));
+    }
+
+    #[test]
+    fn angle_diff_wraps_shortest_path() {
+        assert!((angle_diff(0.0, 0.5) - 0.5).abs() < 1e-6);
+        assert!((angle_diff(PI - 0.2, -PI + 0.2) - 0.4).abs() < 1e-5);
+        assert!((angle_diff(-PI + 0.2, PI - 0.2) + 0.4).abs() < 1e-5);
+        assert!((angle_diff(0.0, TAU + 0.25) - 0.25).abs() < 1e-5);
+        assert_eq!(angle_diff(f32::NAN, 1.0), 0.0);
+    }
+
+    #[test]
+    fn circle_methods_and_non_unit_ray_param() {
+        let c = Circle::new(10.0, 0.0, 2.0);
+        assert_eq!(c.intersect_ray(0.0, 0.0, 2.0, 0.0), Some(4.0));
+        assert_eq!(c.aabb(), Aabb::new(8.0, -2.0, 12.0, 2.0));
+        assert!(c.contains(10.0, 2.0));
+        assert!(!c.contains(10.0, 2.1));
+    }
+}

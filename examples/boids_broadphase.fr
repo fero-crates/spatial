@@ -1,0 +1,47 @@
+//! Demonstrates per-tick `SpatialHash` rebuilds, cone vision queries, and `QuadTree` broadphase.
+//!
+//! Run with `fero run --example boids_broadphase`.
+
+use std::f32::consts::FRAC_PI_4;
+
+use spatial::{Aabb, QuadTree, SpatialHash, geom::Circle};
+
+fn main() {
+    let mut grid = SpatialHash::new(128, 128, 8);
+    let mut obstacles = QuadTree::new(Aabb::new(0.0, 0.0, 128.0, 128.0));
+
+    // Place a few static obstacle bounding boxes in the quadtree.
+    obstacles.insert(100, Aabb::from_center(40.0, 40.0, 4.0, 4.0));
+    obstacles.insert(101, Aabb::from_center(85.0, 60.0, 6.0, 3.0));
+
+    // Rebuild the uniform grid for moving agents this tick.
+    let agents = [
+        (1u32, 20.0f32, 20.0f32),
+        (2, 24.0, 21.0),
+        (3, 18.0, 20.0),
+        (4, 27.0, 26.0),
+    ];
+    grid.clear();
+    for &(id, x, y) in &agents {
+        grid.insert(id, x, y);
+    }
+
+    // Query nearby flockmates within radius 10 and within a 90-degree forward cone.
+    let mut visible = Vec::new();
+    grid.query_cone(20.0, 20.0, 10.0, 0.0, FRAC_PI_4, |id, dist| {
+        if id != 1 {
+            visible.push((id, dist));
+        }
+    });
+    println!("Agent 1 forward cone neighbors: {:?}", visible);
+
+    // Broadphase obstacle check around a region and raycast against a circular hazard.
+    let mut nearby_obstacles = Vec::new();
+    obstacles.query(&Aabb::new(30.0, 30.0, 50.0, 50.0), &mut nearby_obstacles);
+    println!("Obstacles near (40, 40): {:?}", nearby_obstacles);
+
+    let hazard = Circle::new(35.0, 20.0, 3.0);
+    if let Some(t) = hazard.intersect_ray(20.0, 20.0, 1.0, 0.0) {
+        println!("Forward ray hits hazard at distance {:.1}", t);
+    }
+}

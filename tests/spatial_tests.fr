@@ -1,0 +1,104 @@
+//! Integration tests for `spatial`.
+
+use std::f32::consts::PI;
+
+use spatial::{
+    Aabb, QuadTree, SpatialHash,
+    geom::{Circle, angle_diff, ray_circle, segment_circle},
+};
+
+#[test]
+fn spatial_hash_circle_cone_and_cell_queries() {
+    let mut h = SpatialHash::new(128, 128, 4);
+    h.insert(1, 20.0, 20.0);
+    h.insert(2, 23.0, 20.0);
+    h.insert(3, 17.0, 20.0);
+    h.insert(4, 60.0, 60.0);
+    assert_eq!(h.len(), 4);
+    assert!(!h.is_empty());
+
+    let mut near = Vec::new();
+    h.query_circle(20.0, 20.0, 4.0, |id, _| near.push(id));
+    near.sort();
+    assert_eq!(near, vec![1, 2, 3]);
+
+    let mut cone = Vec::new();
+    h.query_cone(20.0, 20.0, 5.0, 0.0, 0.5, |id, _| cone.push(id));
+    cone.sort();
+    assert_eq!(cone, vec![1, 2]);
+
+    let mut cell = Vec::new();
+    h.query_cell(20.5, 20.5, |id, _, _| cell.push(id));
+    cell.sort();
+    assert_eq!(cell, vec![1, 2]);
+
+    h.clear();
+    assert!(h.is_empty());
+}
+
+#[test]
+fn spatial_hash_handles_negative_and_out_of_bounds_coords() {
+    let mut h = SpatialHash::new(64, 64, 8);
+    h.insert(10, -5.0, -5.0);
+    h.insert(11, -4.0, -5.0);
+    h.insert(12, 100.0, 100.0);
+    h.insert(13, f32::NAN, 10.0);
+    assert_eq!(h.len(), 3);
+
+    let mut hits = Vec::new();
+    h.query_circle(-5.0, -5.0, 1.5, |id, _| hits.push(id));
+    hits.sort();
+    assert_eq!(hits, vec![10, 11]);
+
+    let mut far = Vec::new();
+    h.query_circle(100.0, 100.0, 1.0, |id, _| far.push(id));
+    assert_eq!(far, vec![12]);
+
+    let mut empty = Vec::new();
+    h.query_circle(0.0, 0.0, -1.0, |id, _| empty.push(id));
+    h.query_cone(0.0, 0.0, 10.0, 0.0, -0.5, |id, _| empty.push(id));
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn quadtree_subdivision_straddling_and_removal() {
+    let mut qt = QuadTree::new(Aabb::new(100.0, 100.0, 0.0, 0.0));
+    assert_eq!(qt.bounds(), Aabb::new(0.0, 0.0, 100.0, 100.0));
+
+    for i in 0..20u32 {
+        let x = (i * 5) as f32;
+        qt.insert(i, Aabb::from_center(x, x, 1.0, 1.0));
+    }
+    // Out-of-bounds item is ignored.
+    qt.insert(999, Aabb::new(200.0, 200.0, 210.0, 210.0));
+    assert_eq!(qt.len(), 20);
+
+    let mut out = Vec::new();
+    qt.query(&Aabb::new(8.0, 8.0, 22.0, 22.0), &mut out);
+    out.sort();
+    assert_eq!(out, vec![2, 3, 4]);
+
+    assert!(qt.remove(3));
+    let mut out2 = Vec::new();
+    qt.query(&Aabb::new(8.0, 8.0, 22.0, 22.0), &mut out2);
+    out2.sort();
+    assert_eq!(out2, vec![2, 4]);
+}
+
+#[test]
+fn geometry_intersections_and_edge_cases() {
+    let c = Circle::new(10.0, 0.0, 2.0);
+    assert_eq!(c.intersect_ray(0.0, 0.0, 1.0, 0.0), Some(8.0));
+    assert_eq!(c.intersect_ray(0.0, 0.0, 0.0, 1.0), None);
+    assert!(c.intersect_segment(0.0, 0.0, 10.0, 0.0));
+    assert!(!c.intersect_segment(0.0, 0.0, 7.0, 0.0));
+
+    assert_eq!(ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 0.0, -2.0), None);
+    assert_eq!(ray_circle(0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 2.0), None);
+    assert!(segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 1.0, 1.5));
+    assert!(!segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 3.0, 1.5));
+    assert!(!segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 0.0, -1.0));
+
+    let wrap = angle_diff(PI - 0.15, -PI + 0.15);
+    assert!((wrap - 0.3).abs() < 1e-5);
+}
