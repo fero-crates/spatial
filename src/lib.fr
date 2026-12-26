@@ -1,0 +1,406 @@
+//! 2D spatial indexing and lightweight collision helpers for games.
+//!
+//! Provides a fixed-grid [`SpatialHash`] for O(1) radius and cone queries over thousands of
+//! moving entities, a static [`QuadTree`] for arbitrary 2D bounding boxes, and fast 2D geometric
+//! intersection routines ([`ray_circle`], [`segment_circle`], [`Aabb`]).
+//!
+//! # Quick Start
+//! ```fero
+//! use spatial::SpatialHash;
+//!
+//! let mut grid = SpatialHash::new(256, 256, 4);
+//! grid.clear();
+//! grid.insert(0, 10.0, 10.0);
+//! grid.insert(1, 11.5, 10.2);
+//! grid.insert(2, 80.0, 80.0);
+//!
+//! let mut found = Vec::new();
+//! grid.query_circle(10.0, 10.0, 3.0, |id, _d| found.push(id));
+//! assert_eq!(found.len(), 2);
+//! ```
+
+#![deny(missing_docs)]
+
+use std::f32::consts::{PI, TAU};
+
+/// Axis-aligned 2D bounding box.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Aabb {
+    /// Minimum X coordinate.
+    pub min_x: f32,
+    /// Minimum Y coordinate.
+    pub min_y: f32,
+    /// Maximum X coordinate.
+    pub max_x: f32,
+    /// Maximum Y coordinate.
+    pub max_y: f32,
+}
+
+impl Aabb {
+    /// Creates an AABB from min and max corners.
+    pub fn new(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Aabb {
+        Aabb {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        }
+    }
+
+    /// Creates an AABB centered at `(x, y)` with half-extents `(hx, hy)`.
+    pub fn from_center(x: f32, y: f32, hx: f32, hy: f32) -> Aabb {
+        Aabb::new(x - hx, y - hy, x + hx, y + hy)
+    }
+
+    /// Returns `true` if `self` overlaps `other`.
+    pub fn intersects(&self, other: &Aabb) -> bool {
+        self.min_x <= other.max_x
+            && self.max_x >= other.min_x
+            && self.min_y <= other.max_y
+            && self.max_y >= other.min_y
+    }
+
+    /// Returns `true` if point `(x, y)` lies inside or on the boundary of `self`.
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.min_x && x <= self.max_x && y >= self.min_y && y <= self.max_y
+    }
+}
+
+/// Entry stored inside a [`SpatialHash`] bucket.
+#[derive(Copy, Clone, Debug)]
+struct Entry {
+    id: u32,
+    x: f32,
+    y: f32,
+    next: i32,
+}
+
+/// Fixed-bounds uniform 2D spatial hash grid backed by flat intrusive linked lists.
+///
+/// Rebuilding per tick requires zero per-cell heap allocations once warmed up.
+#[derive(Clone, Debug)]
+pub struct SpatialHash {
+    cols: i32,
+    rows: i32,
+    cell: i32,
+    head: Vec<i32>,
+    entries: Vec<Entry>,
+}
+
+impl SpatialHash {
+    /// Creates a spatial hash covering `[0, width) x [0, height)` with square `cell_size` buckets.
+    pub fn new(width: u32, height: u32, cell_size: u32) -> SpatialHash {
+        let cell = cell_size.max(1) as i32;
+        let cols = ((width as i32 + cell - 1) / cell).max(1);
+        let rows = ((height as i32 + cell - 1) / cell).max(1);
+        SpatialHash {
+            cols,
+            rows,
+            cell,
+            head: vec![-1; (cols * rows) as usize],
+            entries: Vec::new(),
+        }
+    }
+
+    /// Clears all entries while retaining backing memory.
+    pub fn clear(&mut self) {
+        for h in self.head.iter_mut() {
+            *h = -1;
+        }
+        self.entries.clear();
+    }
+
+    /// Returns the number of inserted points.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` if the grid contains no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Inserts an entity handle `id` at world position `(x, y)`.
+    pub fn insert(&mut self, id: u32, x: f32, y: f32) {
+        let cx = ((x as i32) / self.cell).clamp(0, self.cols - 1);
+        let cy = ((y as i32) / self.cell).clamp(0, self.rows - 1);
+        let bucket = (cy * self.cols + cx) as usize;
+        let idx = self.entries.len() as i32;
+        self.entries.push(Entry {
+            id,
+            x,
+            y,
+            next: self.head[bucket],
+        });
+        self.head[bucket] = idx;
+    }
+
+    /// Calls `f(id, distance)` for every inserted entry within Euclidean `radius` of `(x, y)`.
+    pub fn query_circle(&self, x: f32, y: f32, radius: f32, mut f: impl FnMut(u32, f32)) {
+        let r = radius.max(0.0);
+        let r2 = r * r;
+        let x0 = (((x - r).floor() as i32) / self.cell).clamp(0, self.cols - 1);
+        let x1 = (((x + r).floor() as i32) / self.cell).clamp(0, self.cols - 1);
+        let y0 = (((y - r).floor() as i32) / self.cell).clamp(0, self.rows - 1);
+        let y1 = (((y + r).floor() as i32) / self.cell).clamp(0, self.rows - 1);
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                let mut i = self.head[(cy * self.cols + cx) as usize];
+                while i >= 0 {
+                    let e = self.entries[i as usize];
+                    let dx = e.x - x;
+                    let dy = e.y - y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r2 {
+                        f(e.id, d2.sqrt());
+                    }
+                    i = e.next;
+                }
+            }
+        }
+    }
+
+    /// Calls `f(id, distance)` for every entry within `radius` and within `half_angle` radians of
+    /// `angle`.
+    pub fn query_cone(
+        &self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        angle: f32,
+        half_angle: f32,
+        mut f: impl FnMut(u32, f32),
+    ) {
+        let r = radius.max(0.0);
+        let r2 = r * r;
+        let x0 = (((x - r).floor() as i32) / self.cell).clamp(0, self.cols - 1);
+        let x1 = (((x + r).floor() as i32) / self.cell).clamp(0, self.cols - 1);
+        let y0 = (((y - r).floor() as i32) / self.cell).clamp(0, self.rows - 1);
+        let y1 = (((y + r).floor() as i32) / self.cell).clamp(0, self.rows - 1);
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                let mut i = self.head[(cy * self.cols + cx) as usize];
+                while i >= 0 {
+                    let e = self.entries[i as usize];
+                    let dx = e.x - x;
+                    let dy = e.y - y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 <= r2 {
+                        let d = d2.sqrt();
+                        if d < 0.001 || angle_diff(angle, dy.atan2(dx)).abs() <= half_angle {
+                            f(e.id, d);
+                        }
+                    }
+                    i = e.next;
+                }
+            }
+        }
+    }
+
+    /// Calls `f(id, x, y)` for every entry inside the cell containing `(x, y)`.
+    pub fn query_cell(&self, x: f32, y: f32, mut f: impl FnMut(u32, f32, f32)) {
+        let cx = ((x as i32) / self.cell).clamp(0, self.cols - 1);
+        let cy = ((y as i32) / self.cell).clamp(0, self.rows - 1);
+        let mut i = self.head[(cy * self.cols + cx) as usize];
+        while i >= 0 {
+            let e = self.entries[i as usize];
+            f(e.id, e.x, e.y);
+            i = e.next;
+        }
+    }
+}
+
+/// Static 2D quadtree for bounding-box broadphase queries.
+#[derive(Clone, Debug)]
+pub struct QuadTree {
+    bounds: Aabb,
+    depth: u8,
+    items: Vec<(u32, Aabb)>,
+    children: Option<Box<[QuadTree; 4]>>,
+}
+
+const QT_CAP: usize = 8;
+const QT_MAX_DEPTH: u8 = 6;
+
+impl QuadTree {
+    /// Creates an empty quadtree covering `bounds`.
+    pub fn new(bounds: Aabb) -> QuadTree {
+        QuadTree {
+            bounds,
+            depth: 0,
+            items: Vec::new(),
+            children: None,
+        }
+    }
+
+    /// Inserts an item with its bounding box.
+    pub fn insert(&mut self, id: u32, rect: Aabb) {
+        if !self.bounds.intersects(&rect) {
+            return;
+        }
+        if self.children.is_none() && (self.items.len() < QT_CAP || self.depth >= QT_MAX_DEPTH) {
+            self.items.push((id, rect));
+            return;
+        }
+        if self.children.is_none() {
+            self.subdivide();
+        }
+        if let Some(ch) = &mut self.children {
+            for child in ch.iter_mut() {
+                if child.bounds.intersects(&rect) {
+                    child.insert(id, rect);
+                }
+            }
+        }
+    }
+
+    fn subdivide(&mut self) {
+        let mx = (self.bounds.min_x + self.bounds.max_x) * 0.5;
+        let my = (self.bounds.min_y + self.bounds.max_y) * 0.5;
+        let d = self.depth + 1;
+        let mut ch = Box::new([
+            QuadTree {
+                bounds: Aabb::new(self.bounds.min_x, self.bounds.min_y, mx, my),
+                depth: d,
+                items: Vec::new(),
+                children: None,
+            },
+            QuadTree {
+                bounds: Aabb::new(mx, self.bounds.min_y, self.bounds.max_x, my),
+                depth: d,
+                items: Vec::new(),
+                children: None,
+            },
+            QuadTree {
+                bounds: Aabb::new(self.bounds.min_x, my, mx, self.bounds.max_y),
+                depth: d,
+                items: Vec::new(),
+                children: None,
+            },
+            QuadTree {
+                bounds: Aabb::new(mx, my, self.bounds.max_x, self.bounds.max_y),
+                depth: d,
+                items: Vec::new(),
+                children: None,
+            },
+        ]);
+        for (id, rect) in std::mem::take(&mut self.items) {
+            for child in ch.iter_mut() {
+                if child.bounds.intersects(&rect) {
+                    child.insert(id, rect);
+                }
+            }
+        }
+        self.children = Some(ch);
+    }
+
+    /// Appends all item ids whose bounding boxes intersect `area` into `out`.
+    pub fn query(&self, area: &Aabb, out: &mut Vec<u32>) {
+        if !self.bounds.intersects(area) {
+            return;
+        }
+        for &(id, ref rect) in &self.items {
+            if rect.intersects(area) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        if let Some(ch) = &self.children {
+            for child in ch.iter() {
+                child.query(area, out);
+            }
+        }
+    }
+}
+
+/// Shortest signed angular difference from `a` to `b` in `[-PI, PI]`.
+pub fn angle_diff(a: f32, b: f32) -> f32 {
+    let mut d = (b - a) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+/// Intersects a ray starting at `(ox, oy)` in unit direction `(dx, dy)` with a circle `(cx, cy,
+/// r)`.
+///
+/// Returns the nearest non-negative distance along the ray if hit.
+pub fn ray_circle(ox: f32, oy: f32, dx: f32, dy: f32, cx: f32, cy: f32, r: f32) -> Option<f32> {
+    let fx = ox - cx;
+    let fy = oy - cy;
+    let a = dx * dx + dy * dy;
+    if a < 1e-8 {
+        return None;
+    }
+    let b = 2.0 * (fx * dx + fy * dy);
+    let c = fx * fx + fy * fy - r * r;
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let sq = disc.sqrt();
+    let t1 = (-b - sq) / (2.0 * a);
+    if t1 >= 0.0 {
+        return Some(t1);
+    }
+    let t2 = (-b + sq) / (2.0 * a);
+    if t2 >= 0.0 { Some(t2) } else { None }
+}
+
+/// Returns `true` if segment `(ax, ay)-(bx, by)` intersects circle `(cx, cy, r)`.
+pub fn segment_circle(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, r: f32) -> bool {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len2 = vx * vx + vy * vy;
+    let t = if len2 < 1e-8 {
+        0.0
+    } else {
+        (((cx - ax) * vx + (cy - ay) * vy) / len2).clamp(0.0, 1.0)
+    };
+    let px = ax + vx * t - cx;
+    let py = ay + vy * t - cy;
+    px * px + py * py <= r * r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spatial_hash_circle_and_cone() {
+        let mut h = SpatialHash::new(128, 128, 4);
+        h.insert(1, 20.0, 20.0);
+        h.insert(2, 23.0, 20.0);
+        h.insert(3, 17.0, 20.0);
+        h.insert(4, 60.0, 60.0);
+        let mut near = Vec::new();
+        h.query_circle(20.0, 20.0, 4.0, |id, _| near.push(id));
+        near.sort();
+        assert_eq!(near, vec![1, 2, 3]);
+
+        let mut cone = Vec::new();
+        h.query_cone(20.0, 20.0, 5.0, 0.0, 0.5, |id, _| cone.push(id));
+        cone.sort();
+        assert_eq!(cone, vec![1, 2]);
+    }
+
+    #[test]
+    fn quadtree_and_geometry_queries() {
+        let mut qt = QuadTree::new(Aabb::new(0.0, 0.0, 100.0, 100.0));
+        for i in 0..20u32 {
+            let x = (i * 5) as f32;
+            qt.insert(i, Aabb::from_center(x, x, 1.0, 1.0));
+        }
+        let mut out = Vec::new();
+        qt.query(&Aabb::new(8.0, 8.0, 22.0, 22.0), &mut out);
+        out.sort();
+        assert_eq!(out, vec![2, 3, 4]);
+
+        assert!(ray_circle(0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 2.0).is_some());
+        assert!(ray_circle(0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 2.0).is_none());
+        assert!(segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 1.0, 1.5));
+        assert!(!segment_circle(0.0, 0.0, 10.0, 0.0, 5.0, 3.0, 1.5));
+    }
+}
