@@ -102,3 +102,31 @@ fn geometry_intersections_and_edge_cases() {
     let wrap = angle_diff(PI - 0.15, -PI + 0.15);
     assert!((wrap - 0.3).abs() < 1e-5);
 }
+
+#[test]
+fn quadtree_finds_items_outside_its_bounds() {
+    let mut qt = QuadTree::new(Aabb::new(0.0, 0.0, 100.0, 100.0));
+    for i in 0..40u32 {
+        let c = i as f32 * 2.5;
+        qt.insert(i, Aabb::from_center(c, c, 1.0, 1.0));
+    }
+    qt.insert(100, Aabb::new(-12.0, 50.0, 5.0, 60.0)); // over the edge
+    qt.insert(101, Aabb::new(200.0, 200.0, 210.0, 210.0)); // outside: ignored
+    let mut out = Vec::new();
+    qt.query(&Aabb::new(-10.0, 51.0, -7.0, 66.0), &mut out);
+    assert_eq!(out, vec![100]);
+    assert_eq!(qt.len(), 41);
+}
+
+#[test]
+fn ray_hits_a_distant_circle() {
+    for i in 0..500 {
+        let a = i as f32 * 0.0125;
+        let (dx, dy) = (a.cos(), a.sin());
+        let t = ray_circle(0.0, 0.0, dx, dy, dx * 4000.0, dy * 4000.0, 1.0)
+            .expect("aimed at the center");
+        assert!((t - 3999.0).abs() < 0.01, "{t}");
+    }
+    // The direction need not be a unit vector.
+    assert_eq!(ray_circle(0.0, 0.0, 2.0, 0.0, 10.0, 0.0, 2.0), Some(4.0));
+}
