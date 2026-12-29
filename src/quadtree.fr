@@ -98,9 +98,8 @@ impl Node {
     }
 
     fn query(&self, area: &Aabb, out: &mut Vec<u32>) {
-        if !self.bounds.intersects(area) {
-            return;
-        }
+        // Items that do not fit into the bounds stay in the root: test those always, and the
+        // bounds only for the children.
         for &(id, ref rect) in &self.items {
             if rect.intersects(area) {
                 out.push(id);
@@ -108,7 +107,9 @@ impl Node {
         }
         if let Some(ch) = &self.children {
             for child in ch.iter() {
-                child.query(area, out);
+                if child.bounds.intersects(area) {
+                    child.query(area, out);
+                }
             }
         }
     }
