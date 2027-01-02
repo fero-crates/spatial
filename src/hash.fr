@@ -50,6 +50,8 @@ pub struct SpatialHash {
     cell: u32,
     head: Vec<i32>,
     entries: Vec<Entry>,
+    /// The buckets that hold an entry, so that `clear` need not walk the empty ones.
+    used: Vec<u32>,
 }
 
 impl SpatialHash {
@@ -74,14 +76,25 @@ impl SpatialHash {
             cell,
             head: vec![-1; total],
             entries: Vec::new(),
+            used: Vec::new(),
         }
     }
 
     /// Clears all entries while retaining backing memory.
+    ///
+    /// The cost grows with the number of occupied buckets, not with the size of the grid: a few
+    /// entries on a large grid are cleared in the time it took to insert them.
     pub fn clear(&mut self) {
-        for h in self.head.iter_mut() {
-            *h = -1;
+        // Filling is faster per bucket than following the list, so it wins once a fair share
+        // of the grid is occupied.
+        if self.used.len() * 8 < self.head.len() {
+            for b in &self.used {
+                self.head[*b as usize] = -1;
+            }
+        } else {
+            self.head.fill(-1);
         }
+        self.used.clear();
         self.entries.clear();
     }
 
@@ -106,12 +119,11 @@ impl SpatialHash {
         let cy = cell_coord(y, self.cell, self.rows - 1);
         let bucket = cy * self.cols + cx;
         let idx = self.entries.len() as i32;
-        self.entries.push(Entry {
-            id,
-            x,
-            y,
-            next: self.head[bucket],
-        });
+        let next = self.head[bucket];
+        if next < 0 {
+            self.used.push(bucket as u32);
+        }
+        self.entries.push(Entry { id, x, y, next });
         self.head[bucket] = idx;
     }
 
@@ -227,6 +239,37 @@ mod tests {
         let mut near = Vec::new();
         h.query_circle(-2.0, -1.0, 1.0, |id, _| near.push(id));
         assert_eq!(near, vec![1]);
+    }
+
+    #[test]
+    fn clear_empties_sparse_and_crowded_grids() {
+        let mut h = SpatialHash::new(64, 64, 4);
+        let count = |h: &SpatialHash| {
+            let mut n = 0;
+            h.query_circle(32.0, 32.0, 100.0, |_, _| n += 1);
+            n
+        };
+        for round in 0..3 {
+            // A few entries, two of them in one bucket: only their buckets are reset.
+            h.insert(1, 1.0, 1.0);
+            h.insert(2, 2.0, 2.0);
+            h.insert(3, 60.0, 60.0);
+            assert_eq!(count(&h), 3, "round {round}");
+            h.clear();
+            assert!(h.is_empty());
+            assert_eq!(count(&h), 0, "round {round}");
+            assert!(h.head.iter().all(|i| *i == -1));
+            // Every bucket occupied: the whole grid is reset.
+            for y in 0..16 {
+                for x in 0..16 {
+                    h.insert(y * 16 + x, x as f32 * 4.0 + 1.0, y as f32 * 4.0 + 1.0);
+                }
+            }
+            assert_eq!(count(&h), 256, "round {round}");
+            h.clear();
+            assert_eq!(count(&h), 0, "round {round}");
+            assert!(h.head.iter().all(|i| *i == -1));
+        }
     }
 
     #[test]
