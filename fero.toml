@@ -1,6 +1,6 @@
 [package]
 name = "spatial"
-version = "0.2.1"
+version = "0.2.2"
 description = "2D spatial indexing and lightweight collision queries: uniform spatial hash grids, quadtrees, circle/cone/ray intersection"
 license = "MIT"
 repository = "https://github.com/fero-crates/spatial"
